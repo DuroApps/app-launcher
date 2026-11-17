@@ -737,7 +737,7 @@
 // looking at the new file, or a stale cached/old copy?" without any
 // guesswork. GitHub Pages can take a minute or two to redeploy after a
 // push, and browsers can cache the old file even after that.
-const BUILD_STAMP = 'App Launcher build 2026-08-12 — multi-user-same-email: email login resolves via contact_email; _currentUser now also carries contact_email';
+const BUILD_STAMP = 'App Launcher build 17-11-2026 — load failures shown as "could not load" (not "no access"); no demo-app fallback after sign-in; re-probe cloud before loading apps';
 console.log('[BUILD]', BUILD_STAMP);
 
 // Supabase configuration (same project as Duroply_Sales_MIS_Dashboard.html).
@@ -898,6 +898,10 @@ async function probeCloud(){
 // Populated at login by loadEffectiveAppAccess(). render() consults it so a
 // user only sees the dashboards/applications an Admin granted them.
 let _viewableAppIds = null;
+// Set when the app list or the user's grants could not be loaded (network,
+// timeout, Supabase outage). render() then says "could not load — press Sync"
+// instead of the misleading "ask an Admin to grant you access".
+let _accessLoadError = null;
 
 // Permission bit for "View" — must match the PERMS table in the Admin module
 // (View:1, Create:2, Edit:4, …). An app is visible if its effective grant
@@ -914,6 +918,7 @@ const PERM_VIEW = 1;
 // same RLS policies the Admin tab relies on apply here too.
 async function loadEffectiveAppAccess(){
   _viewableAppIds = null;  // default: see everything (overridden below)
+  if(_accessLoadError === 'access') _accessLoadError = null;
 
   if(!_currentUser) return;
   // Admins manage everything and always see every app.
@@ -930,8 +935,9 @@ async function loadEffectiveAppAccess(){
   try {
     // If the user's role grants all access, they see everything.
     if(_currentUser.role_id){
-      const { data: roleRow } = await c.from('roles')
+      const { data: roleRow, error: roleErr } = await c.from('roles')
         .select('grants_all').eq('id', _currentUser.role_id).maybeSingle();
+      if(roleErr) throw new Error('roles: ' + describeSbError(roleErr));
       if(roleRow && roleRow.grants_all){ _viewableAppIds = null; return; }
     }
 
@@ -950,6 +956,10 @@ async function loadEffectiveAppAccess(){
       queries.push(c.from('user_app_access').select('app_id,perms_grant').eq('user_auth_id', _currentUser.auth_id));
 
     const results = await Promise.all(queries);
+    // Supabase returns failures in .error instead of throwing. Previously these
+    // were ignored, so a timeout or outage looked exactly like "no grants".
+    const failed = results.find(r => r && r.error);
+    if(failed) throw new Error(describeSbError(failed.error));
     // The first results (if present) are dept/role using 'perms'; the user one uses 'perms_grant'.
     // Re-run the merge with the correct column per query by tagging each.
     let qi = 0;
@@ -967,6 +977,7 @@ async function loadEffectiveAppAccess(){
     // On error, fail closed so we never accidentally expose every app.
     console.warn('[loadEffectiveAppAccess]', e);
     _viewableAppIds = new Set();
+    _accessLoadError = 'access';
   }
 }
 
@@ -1045,6 +1056,10 @@ function saveAppsLocal(){
 }
 
 async function loadApps(){
+  if(_accessLoadError === 'apps') _accessLoadError = null;
+  // The probe runs once at page open. If it failed then (e.g. a brief outage),
+  // try again now instead of staying on local storage for the whole session.
+  if(!_cloudReady && _sbClient){ try { await probeCloud(); } catch(_){} }
   if(_cloudReady){
     const cloudApps = await loadAppsFromCloud();
     if(cloudApps !== null){
@@ -1054,6 +1069,12 @@ async function loadApps(){
     }
   }
   apps = loadAppsLocal();
+  if(_currentUser){
+    // Signed in but the cloud list failed. Never substitute the demo apps:
+    // their ids match no grants, which showed "No apps available".
+    _accessLoadError = 'apps';
+    return;
+  }
   if(apps.length === 0) apps = getSeedApps();
 }
 
@@ -1652,6 +1673,7 @@ async function doLogout(){
   // Reset access state and clear the in-memory app list so the next user
   // never momentarily sees the previous user's apps before their grants load.
   _viewableAppIds = new Set();
+  _accessLoadError = null;
   apps = [];
   // Wipe any stale session from previous versions of this app
   try { sessionStorage.removeItem(SESSION_KEY); localStorage.removeItem(SESSION_KEY); } catch(e){}
@@ -1932,10 +1954,20 @@ function render(){
   const filtered = visibleApps.filter(a => (a.tab || 'misc') === activeTab);
 
   document.getElementById('subtitle').textContent =
-    visibleApps.length === 0
+    (_accessLoadError && visibleApps.length === 0)
+      ? 'Could not load your apps from the server — press ↻ Sync to retry'
+      : visibleApps.length === 0
       ? (canEditApps ? 'Click + Add App to install your first application' : 'No apps available — ask an Admin to grant you access')
       : `${visibleApps.length} app${visibleApps.length === 1 ? '' : 's'} available across ${tabs.length} tab${tabs.length===1?'':'s'}`;
 
+  if(filtered.length === 0 && _accessLoadError && visibleApps.length === 0){
+    grid.innerHTML = `<div class="empty">
+      <p style="font-size:15px; margin-bottom:8px;">Could not load your apps</p>
+      <p style="font-size:13px;">The server did not respond in time. Press <strong>↻ Sync</strong> to retry. If this continues, contact the Admin.</p>
+    </div>`;
+    clearConnectors();
+    return;
+  }
   if(filtered.length === 0){
     grid.innerHTML = `<div class="empty">
       <p style="font-size:15px; margin-bottom:8px;">No apps in "${escapeHtml(tabLabel(activeTab))}"</p>
