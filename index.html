@@ -737,7 +737,7 @@
 // looking at the new file, or a stale cached/old copy?" without any
 // guesswork. GitHub Pages can take a minute or two to redeploy after a
 // push, and browsers can cache the old file even after that.
-const BUILD_STAMP = 'App Launcher build 17-11-2026 — load failures shown as "could not load" (not "no access"); no demo-app fallback after sign-in; re-probe cloud before loading apps';
+const BUILD_STAMP = 'App Launcher build 01-12-2026 — Issue Tracker opens signed in via one-time hand-off; load failures shown as "could not load" (not "no access"); no demo-app fallback after sign-in; re-probe cloud before loading apps';
 console.log('[BUILD]', BUILD_STAMP);
 
 // Supabase configuration (same project as Duroply_Sales_MIS_Dashboard.html).
@@ -2337,10 +2337,20 @@ function launchApp(id){
     let wantsSso = false;
     try { wantsSso = SSO_TARGET_ORIGINS.includes(new URL(targetUrl).origin); } catch(e){ wantsSso = false; }
 
+    // ── One-time sign-in hand-off (Issue Tracker) ──
+    // Safer than the token fragment above: the launcher asks the tracker's
+    // issue-tracker-api for a single-use sign-in token for the SAME user, and
+    // the tracker turns it into its OWN session. No refresh token is shared,
+    // so neither app can sign the other out. Add an origin here only for apps
+    // that read "#handoff=" (currently the Issue Tracker).
+    const HANDOFF_TARGET_ORIGINS = ['https://issue-tracker-vercel.vercel.app'];
+    let wantsHandoff = false;
+    try { wantsHandoff = HANDOFF_TARGET_ORIGINS.includes(new URL(targetUrl).origin); } catch(e){ wantsHandoff = false; }
+
     // The window must be opened synchronously or the browser stops treating it
     // as a user gesture and blocks it as a popup. For an SSO target we open a
     // blank window first and navigate it once the session is in hand.
-    const w = window.open(wantsSso ? 'about:blank' : targetUrl, '_blank', features);
+    const w = window.open((wantsSso || wantsHandoff) ? 'about:blank' : targetUrl, '_blank', features);
     if(!w){
       alert('Your browser blocked the new window for "' + app.name +
             '". Please allow popups for this site, or open the link manually:\n\n' +
@@ -2368,6 +2378,35 @@ function launchApp(id){
         } catch(e){
           // Fall through with the plain URL — the destination will ask for
           // credentials itself rather than the launch failing outright.
+        }
+        try { w.location.replace(url); } catch(e){ w.location = url; }
+      })();
+    } else if(wantsHandoff){
+      (async () => {
+        let url = targetUrl;
+        try {
+          const { data } = await _sbAuthClient.auth.getSession();
+          const s = data && data.session;
+          if(s && s.access_token){
+            const res = await fetch(SUPABASE_URL + '/functions/v1/issue-tracker-api/handoff', {
+              method: 'POST',
+              headers: {
+                apikey: SUPABASE_KEY,
+                Authorization: 'Bearer ' + s.access_token,
+                'Content-Type': 'application/json'
+              },
+              body: '{}'
+            });
+            const body = await res.json().catch(() => null);
+            if(res.ok && body && body.token_hash){
+              url += (url.includes('#') ? '&' : '#') + 'handoff=' + encodeURIComponent(body.token_hash);
+            } else {
+              console.warn('[LAUNCH] Issue Tracker hand-off refused; the tracker will ask for sign-in.', res.status, body);
+            }
+          }
+        } catch(e){
+          // Fall through with the plain URL — the tracker shows its own sign-in.
+          console.warn('[LAUNCH] Issue Tracker hand-off failed; the tracker will ask for sign-in.', e);
         }
         try { w.location.replace(url); } catch(e){ w.location = url; }
       })();
