@@ -2333,7 +2333,7 @@ function launchApp(id){
     // The origin allow-list is the security boundary here: without it every
     // URL app configured in the launcher — including third-party sites —
     // would receive the signed-in employee's session tokens.
-    const SSO_TARGET_ORIGINS = ['https://client-47oj.vercel.app'];
+    const SSO_TARGET_ORIGINS = ['https://client-47oj.vercel.app', SALES_MIS_ORIGIN];
     let wantsSso = false;
     try { wantsSso = SSO_TARGET_ORIGINS.includes(new URL(targetUrl).origin); } catch(e){ wantsSso = false; }
 
@@ -2454,6 +2454,34 @@ function launchApp(id){
     alert('Could not load "' + app.name + '" in a new window: ' + (e && e.message ? e.message : e));
   }
 }
+
+// ── Sales MIS Dashboard (Vercel): session renewal on request ──
+// The dashboard signs in from the #access_token fragment added by launchApp
+// (SSO_TARGET_ORIGINS). When its token is about to expire it asks this tab
+// for a fresh one, so only the launcher ever uses the refresh token.
+// Supabase replaces the refresh token on each use; if both apps refreshed
+// the same session, one would sign the other out.
+const SALES_MIS_ORIGIN = 'https://duroply-sales-dashboard.vercel.app';
+window.addEventListener('message', async function(e){
+  if(e.origin !== SALES_MIS_ORIGIN) return;                 // only our dashboard
+  if(!e.data || e.data.type !== 'DUROPLY_AUTH_REQUEST') return;
+  if(!_sbAuthClient || !e.source) return;
+  try {
+    // getSession() renews the token when it has expired.
+    const { data, error } = await _sbAuthClient.auth.getSession();
+    const s = data && data.session;
+    if(error || !s || !s.access_token || !s.refresh_token) return;
+    e.source.postMessage({
+      type: 'DUROPLY_AUTH_HANDOFF',
+      access_token:  s.access_token,
+      refresh_token: s.refresh_token,
+      expires_at:    s.expires_at,
+      ts:            Date.now()
+    }, e.origin);                                            // never '*'
+  } catch(err){
+    console.warn('[LAUNCH] Sales MIS session renewal failed', err);
+  }
+});
 
 function closeApp(){
   // Kept for backwards compatibility with any leftover "Back to launcher"
