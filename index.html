@@ -2343,7 +2343,7 @@ function launchApp(id){
     // the tracker turns it into its OWN session. No refresh token is shared,
     // so neither app can sign the other out. Add an origin here only for apps
     // that read "#handoff=" (currently the Issue Tracker).
-    const HANDOFF_TARGET_ORIGINS = ['https://issue-tracker-vercel.vercel.app'];
+    const HANDOFF_TARGET_ORIGINS = ['https://duroply-issue-tracker.vercel.app'];
     let wantsHandoff = false;
     try { wantsHandoff = HANDOFF_TARGET_ORIGINS.includes(new URL(targetUrl).origin); } catch(e){ wantsHandoff = false; }
 
@@ -2603,7 +2603,36 @@ async function init(){
 
   document.getElementById('login-identifier').focus();
 }
-
+async function openIssueTracker() {
+  // Open the tab inside the click, so the popup blocker allows it.
+  const win = window.open("about:blank", "_blank");
+  let target = ISSUE_TRACKER_URL;
+  try {
+    const { data } = await supabase.auth.getSession();
+    const session = data && data.session;
+    if (session) {
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/issue-tracker-api/handoff`, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${session.access_token}`,
+          "Content-Type": "application/json"
+        },
+        body: "{}"
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body && body.token_hash) {
+        target = `${ISSUE_TRACKER_URL}#handoff=${encodeURIComponent(body.token_hash)}`;
+      } else {
+        console.warn("Issue Tracker hand-off failed; the tracker will ask for sign-in.", body);
+      }
+    }
+  } catch (e) {
+    console.warn("Issue Tracker hand-off failed; the tracker will ask for sign-in.", e);
+  }
+  if (win) win.location.href = target;
+  else window.location.href = target;
+}
 init();
 </script>
 
