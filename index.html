@@ -2333,8 +2333,7 @@ function launchApp(id){
     // The origin allow-list is the security boundary here: without it every
     // URL app configured in the launcher — including third-party sites —
     // would receive the signed-in employee's session tokens.
-    // 'http://localhost:5173' = Factory Payroll (local dev only). Remove before wide roll-out.
-    const SSO_TARGET_ORIGINS = ['https://client-47oj.vercel.app', SALES_MIS_ORIGIN, 'http://localhost:5173'];
+    const SSO_TARGET_ORIGINS = ['https://client-47oj.vercel.app', SALES_MIS_ORIGIN];
     let wantsSso = false;
     try { wantsSso = SSO_TARGET_ORIGINS.includes(new URL(targetUrl).origin); } catch(e){ wantsSso = false; }
 
